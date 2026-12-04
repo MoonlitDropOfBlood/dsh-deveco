@@ -1300,10 +1300,13 @@ test('devEcoTreeLines marks parents with omitted children', () => {
   const nodes = [
     { depth: 0, name: 'Column', kind: 'build-in', className: 'Column', bounds: { left: 0, top: 0, right: 10, bottom: 10 }, childCount: 3, childrenOmitted: true, hiddenDirect: 2 },
     { depth: 1, name: 'Text', kind: 'build-in', className: 'Text', bounds: { left: 0, top: 0, right: 5, bottom: 5 }, childCount: 0 },
+    { depth: 1, name: 'List', kind: 'build-in', className: 'List', bounds: { left: 0, top: 0, right: 5, bottom: 5 }, childCount: 4, childrenOmitted: true, hiddenDirect: 4, depthLimited: true },
   ]
   const lines = devEcoTreeLines(nodes)
   assert.equal(lines[0], 'Column (0,0,10,10) +2 children hidden')
   assert.equal(lines[1], '  Text (0,0,5,5)')
+  // 深度裁剪的边界行额外标出原因，agent 才知道可以用 root_id 下钻
+  assert.equal(lines[2], '  List (0,0,5,5) +4 children hidden (depth limit)')
 })
 
 test('devEcoToolNodes drops whole subtrees and flags the boundary parent', () => {
@@ -1341,6 +1344,63 @@ test('devEcoToolNodes drops whole subtrees and flags the boundary parent', () =>
   assert.equal(full.nodes.some((n) => n.childrenOmitted), false)
   // cap 封顶 4000
   assert.equal(devEcoToolNodes(nodes, 99999).nodes.length, 10)
+})
+
+test('devEcoToolNodes limits depth, keeps raw childCount and flags the boundary', () => {
+  const mk = (index, depth, parentIndex, name) => ({
+    index, depth, parentIndex, name, componentName: '', className: name, kind: 'build-in',
+    text: '', devId: '', accessibilityId: String(index), bounds: { left: 0, top: 0, right: 1, bottom: 1 },
+    visible: true, enabled: true, clickable: false, scrollable: false,
+  })
+  // root(0) → a(1) → a1(2)/a2(2)；b(4)；c(5) → c1(6) → c1x(7)/c1y(8)；d(9)
+  const nodes = [
+    mk(0, 0, -1, 'root'),
+    mk(1, 1, 0, 'a'), mk(2, 2, 1, 'a1'), mk(3, 2, 1, 'a2'),
+    mk(4, 1, 0, 'b'),
+    mk(5, 1, 0, 'c'), mk(6, 2, 5, 'c1'), mk(7, 3, 6, 'c1x'), mk(8, 3, 6, 'c1y'),
+    mk(9, 1, 0, 'd'),
+  ]
+  const r = devEcoToolNodes(nodes, 400, false, 1)
+  // 全树骨架：每个分支都保留，DFS 靠后的分支不会被吞掉
+  assert.deepEqual(r.nodes.map((n) => n.name), ['root', 'a', 'b', 'c', 'd'])
+  assert.equal(r.nodeCount, 10)
+  assert.equal(r.truncated, true)
+  assert.equal(r.depthLimited, true)
+  assert.equal(r.hiddenNodes, 5)               // a1 a2 c1 c1x c1y
+  const byName = new Map(r.nodes.map((n) => [n.name, n]))
+  // 边界节点：childCount 是原始口径（下面还有节点），hiddenDirect 是被省略的直接子节点数
+  assert.equal(byName.get('a').childCount, 2)
+  assert.equal(byName.get('a').childrenOmitted, true)
+  assert.equal(byName.get('a').hiddenDirect, 2)
+  assert.equal(byName.get('a').depthLimited, true)
+  assert.equal(byName.get('c').childCount, 1)
+  assert.equal(byName.get('c').childrenOmitted, true)
+  assert.equal(byName.get('c').hiddenDirect, 1)
+  assert.equal(byName.get('c').depthLimited, true)
+  // 叶子与根不标记
+  assert.equal(byName.get('b').depthLimited, undefined)
+  assert.equal(byName.get('b').childrenOmitted, undefined)
+  assert.equal(byName.get('root').depthLimited, undefined)
+  // 深度 0：只要根
+  const r0 = devEcoToolNodes(nodes, 400, false, 0)
+  assert.deepEqual(r0.nodes.map((n) => n.name), ['root'])
+  assert.equal(r0.nodes[0].childCount, 4)
+  assert.equal(r0.nodes[0].hiddenDirect, 4)
+  assert.equal(r0.nodes[0].depthLimited, true)
+  // 深度与 max_nodes 叠加：先按深度裁，再按上限整棵省略
+  const both = devEcoToolNodes(nodes, 3, false, 1)
+  assert.deepEqual(both.nodes.map((n) => n.name), ['root', 'a', 'b'])
+  // root 的 c、d 是被 max_nodes 省略的（不是深度裁剪），不标 depthLimited
+  assert.equal(both.nodes[0].hiddenDirect, 2)
+  assert.equal(both.nodes[0].depthLimited, undefined)
+  assert.equal(both.nodes[1].depthLimited, true)
+  // 不传深度 / 非有限数 = 不限深（既有行为不变）
+  const full = devEcoToolNodes(nodes, 400)
+  assert.equal(full.depthLimited, false)
+  assert.equal(full.nodes.length, 10)
+  assert.equal(devEcoToolNodes(nodes, 400, false, NaN).nodes.length, 10)
+  // 负数按 0 处理
+  assert.equal(devEcoToolNodes(nodes, 400, false, -3).nodes.length, 1)
 })
 
 test('parseUiRawDump tags custom components and keeps every device attribute', () => {
@@ -3952,6 +4012,48 @@ test('harmony_ui_tree with include_attrs and max_nodes still matches the strict 
   assert.equal(truncated.nodes.length, 1)
   assert.equal(truncated.nodeCount, 4)
   assert.equal(truncated.nodes[0].childrenOmitted, true)
+})
+
+test('harmony_ui_tree max_depth returns a shallow skeleton and flags what lies below', async () => {
+  const { tree } = mkUiToolFixture()
+  const value = await tree.execute({ max_depth: 1 })
+  assertToolOutputMatchesSchema(tree.output.schema, value, 'harmony_ui_tree(max_depth)')
+  assert.equal(value.depthLimit, 1)
+  assert.equal(value.truncated, true)
+  assert.equal(value.nodeCount, 4)
+  // 全树骨架：DFS 靠后的兄弟（13）也在，不会像 max_nodes 那样整支丢掉
+  assert.deepEqual(value.nodes.map((n) => n.accessibilityId), ['10', '11', '13'])
+  // 边界节点 11：childCount 是原始口径（下面还有 1 个子节点）
+  const boundary = value.nodes[1]
+  assert.equal(boundary.childCount, 1)
+  assert.equal(boundary.childrenOmitted, true)
+  assert.equal(boundary.hiddenDirect, 1)
+  assert.equal(boundary.depthLimited, true)
+  // 叶子（13）不标记
+  assert.equal(value.nodes[2].depthLimited, undefined)
+  assert.equal(value.nodes[2].childrenOmitted, undefined)
+  // 文本：表头说明截断原因与下钻方式，边界行标 (depth limit)
+  const text = tree.output.render({ max_depth: 1 }, value)[0].text
+  assert.ok(text.includes('max_depth=1'))
+  assert.ok(text.includes('root_id'))
+  assert.ok(text.includes('+1 children hidden (depth limit)'))
+})
+
+test('harmony_ui_tree max_depth is relative to the root_id subtree', async () => {
+  const { tree } = mkUiToolFixture()
+  const value = await tree.execute({ root_id: '11', max_depth: 0 })
+  assertToolOutputMatchesSchema(tree.output.schema, value, 'harmony_ui_tree(root_id + max_depth)')
+  assert.equal(value.depthLimit, 0)
+  assert.equal(value.rootId, '11')
+  assert.deepEqual(value.nodes.map((n) => n.accessibilityId), ['11'])
+  assert.equal(value.nodes[0].childCount, 1)
+  assert.equal(value.nodes[0].childrenOmitted, true)
+  assert.equal(value.nodes[0].hiddenDirect, 1)
+  assert.equal(value.nodes[0].depthLimited, true)
+  // 不传 max_depth：不出现 depthLimit，也没有任何 depthLimited
+  const full = await tree.execute({})
+  assert.equal(Object.hasOwn(full, 'depthLimit'), false)
+  assert.equal(full.nodes.some((n) => Object.hasOwn(n, 'depthLimited')), false)
 })
 
 test('harmony_ui_tree root_id returns only that subtree and reports the match', async () => {

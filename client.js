@@ -118,7 +118,8 @@ window.__ModuleLoader__.load({
 .harm-shotImg{display:block;max-width:100%;max-height:100%;width:auto;height:auto;border-radius:4px;user-select:none;-webkit-user-drag:none}
 .harm-shotOverlay{position:absolute;pointer-events:none;box-sizing:border-box;border:2px solid var(--dsw-alias-button-info-fill,#4a7dff);border-radius:2px;background:color-mix(in srgb,var(--dsw-alias-button-info-fill,#4a7dff) 12%,transparent)}
 .harm-shotEmpty{color:var(--dsw-alias-label-tertiary);text-align:center;font-size:13px;line-height:1.5;padding:16px}
-.harm-shotHint{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:1.5}
+/* 截图操作提示并入标题行右侧：放在截图下方会占掉一截高度，把截图压小/裁掉底部 */
+.harm-inspTitle .harm-inspHint{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:400;line-height:1.5}
 /* 窗口选择器 */
 .harm-winSel{display:inline-flex;align-items:center;gap:6px}
 .harm-winSelLabel{flex:none;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:30px}
@@ -2815,9 +2816,13 @@ window.__ModuleLoader__.load({
           "div", { className: "harm-insp" },
           React.createElement(
             "div", { className: "harm-inspCol" },
-            React.createElement("div", { className: "harm-inspTitle" }, "设备截图"),
+            // 操作提示并入标题行（右侧小字）：放在截图下方会吃掉可用高度，
+            // 截图就展示不完整。
+            React.createElement("div", { className: "harm-inspTitle" },
+              "设备截图",
+              shot ? React.createElement("span", { className: "harm-inspHint" }, "点击截图可选中对应节点（蓝框）") : null,
+            ),
             shotPane,
-            React.createElement("div", { className: "harm-shotHint" }, shot ? "点击截图可选中对应节点（蓝框）" : ""),
           ),
           React.createElement(
             "div", { className: "harm-inspCol" },

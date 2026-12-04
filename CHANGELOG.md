@@ -2,6 +2,20 @@
 
 本项目的重要变更记录在此文件中。发布工作流按 `v*` 标签提取对应版本段落作为 GitHub Release 正文；版本标题格式为 `## [X.Y.Z] - YYYY-MM-DD`。
 
+## [0.11.0] - 2026-12-04
+
+### Added
+
+- **`harmony_ui_tree` 新增 `max_depth` 参数** —— 按深度取节点：深度相对**返回树的根**（整树根，或 `root_id` 子树根，为 0），超过上限的节点整棵省略。此前只有 `max_nodes`：到上限后按 DFS 序整棵子树省略，**弹窗 / 对话框这类靠后的分支会被整支吞掉**，agent 经常看不到弹窗。`max_depth` 保留**每个分支**的浅层骨架，弹窗根部始终可见。边界节点（深度等于上限且有子节点）的 `childCount` 保持**原始口径**（> 0 即表示下面还有节点），并带 `childrenOmitted` / `hiddenDirect` / `depthLimited`；树文本在边界行标 `+N children hidden (depth limit)`，表头提示用 `root_id` 下钻。不传 `max_depth` 时行为不变。
+
+### Fixed
+
+- **ArkUI Inspector 截图下方不再有常驻提示行** —— 「点击截图可选中对应节点（蓝框）」原本是截图下方的独立一行，占掉约 25px 可用高度，把截图压小、底部被裁。现在并入「设备截图」标题行右侧的小字，截图可用满整列。
+
+### Validation
+
+- 208 项单元测试通过（`npm run check` + `npm test`）；新增深度裁剪（`devEcoToolNodes`）与 `max_depth` 的严格 output schema 回归用例。
+
 ## [0.10.1] - 2026-11-24
 
 ### Fixed

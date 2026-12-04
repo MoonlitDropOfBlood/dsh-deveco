@@ -34,7 +34,7 @@ dsh-deveco/
 ├── harmony-agent-tools.mjs   # agent 工具定义（harmony_project / harmony_debug / harmony_web_dom），执行经 host 端口注入
 ├── harmony-ui-tools.mjs      # 零依赖：agent 工具定义（harmony_ui_tree / harmony_ui_node），执行经 host.fetchDevEcoTree 端口注入；工具 spec 单独成模块以便 self-test 覆盖严格 output schema
 ├── cordis.patch.yml          # dsh bundle patch（挂载行）
-├── scripts/self-test.mjs     # 205 个独立核心单元测试（含工程模型、Source Map、源码断点/通知、Web DOM/CDP、git/保存、ArkUI 树投影、属性合并口径与两个 UI 工具的严格 schema 自校验）
+├── scripts/self-test.mjs     # 208 个独立核心单元测试（含工程模型、Source Map、源码断点/通知、Web DOM/CDP、git/保存、ArkUI 树投影、属性合并口径与两个 UI 工具的严格 schema 自校验）
 ├── scripts/e2e-agent-tools.mjs  # 模拟器跑 agent 工程/调试工具的端到端探针（不依赖 DSH）
 ├── scripts/e2e-source-map.mjs   # 真实 Hvigor 工程 Source Map 双向映射探针（不依赖设备/DSH）
 ├── scripts/e2e-breakpoint-notify.mjs  # 断点通知链路端到端探针（假 ArkVM 服务端，不依赖设备/DSH）
@@ -188,7 +188,8 @@ Host 方法一律返回 `{ ok: true, value }` 或 `{ ok: false, error: { code, m
 
 **`harmony_ui_tree`** —— DevEco 调试源取树，注册进 DSH 的 `ctx.tools`（`@deepseek-ai/dsh-tools` 的 `defineTool`），agent 可直接调用：
 
-- **参数**：`device`（序列号，省略用默认目标）、`pid` / `package_name`（省略取前台窗口应用）、`format`（`tree` 缩进树文本＝默认 / `json` 完整节点 JSON）、`include_attrs`（附带该节点的**全部设备属性**，口径与 Inspector 属性面板同规则，占篇幅，默认关）、`max_nodes`（默认 400、上限 4000）、`root_id`（**只取子树**：以该节点为根返回局部组件树，id ＝ 设备 accessibilityId（UI 树里的 `#123`，`#` 可省）或开发者 `.id()`）。截断**整棵子树省略，绝不发半棵**：被省略节点的最近保留祖先带 `childrenOmitted: true` + `hiddenDirect`（省略的直接子节点数），每个节点带 `childCount`（原始未裁剪树口径的直接子节点总数，Swiper/不可见/max_nodes 裁剪后均保持原值）——前端/agent 由此知道内部还有多少孩子；结构性裁剪也通过 `childrenOmitted`/`hiddenDirect` 标记，不得把被裁成叶子的节点误报成 `childCount:0`。
+- **参数**：`device`（序列号，省略用默认目标）、`pid` / `package_name`（省略取前台窗口应用）、`format`（`tree` 缩进树文本＝默认 / `json` 完整节点 JSON）、`include_attrs`（附带该节点的**全部设备属性**，口径与 Inspector 属性面板同规则，占篇幅，默认关）、`max_nodes`（默认 400、上限 4000）、`max_depth`（**按深度取**：深度相对返回树的根——整树根或 `root_id` 子树根为 0——超过上限的节点整棵省略；省略则不限深）、`root_id`（**只取子树**：以该节点为根返回局部组件树，id ＝ 设备 accessibilityId（UI 树里的 `#123`，`#` 可省）或开发者 `.id()`）。截断**整棵子树省略，绝不发半棵**：被省略节点的最近保留祖先带 `childrenOmitted: true` + `hiddenDirect`（省略的直接子节点数），每个节点带 `childCount`（原始未裁剪树口径的直接子节点总数，Swiper/不可见/max_nodes/max_depth 裁剪后均保持原值）——前端/agent 由此知道内部还有多少孩子；结构性裁剪也通过 `childrenOmitted`/`hiddenDirect` 标记，不得把被裁成叶子的节点误报成 `childCount:0`。
+- **为什么要 `max_depth`（2026-12 用户反馈）**：只有 `max_nodes` 时，到上限后按 DFS 序整棵子树省略，**弹窗/对话框这类靠后的分支会被整支吞掉**，agent 经常看不到弹窗。`max_depth` 保留**每个分支**的浅层骨架，弹窗根部始终可见；边界节点（深度 == 上限且有子节点）的 `childCount` 仍是**原始口径**（>0 即「下面还有节点」），并带 `depthLimited: true`，树文本在边界行标 `+N children hidden (depth limit)`、表头提示用 `root_id` 下钻。深度裁剪与 `max_nodes` 可叠加：先按深度裁，再按上限整棵省略。
 - **id 解析（`root_id` 与 `harmony_ui_node` 共用）**：`findDevEcoNodeById` 按 **`accessibilityId` → `devId` → `componentName`** 优先级精确匹配（`#` 前缀可省）；同一层命中多个 → `ambiguous`（返回候选清单让 agent 改用 accessibilityId），一个不中 → `not-found`（错误消息附当前树前几个可用 id）。**accessibilityId 是设备分配的全树唯一 id**，devId（开发者 `.id()`）可能重复，所以对外一律以 accessibilityId 为准。
 - **子树裁剪（`root_id`）**：`devEcoSubtreeNodes` 取命中节点起的**连续 DFS 区间**（到下一个 `depth <= 根.depth` 的节点为止），并重编号成自成一棵树：`index` 0..n-1 连续、`depth` 相对子树根、`parentIndex` 重映射（根为 -1）；`childCount` / `childrenOmitted` / `hiddenDirect` 原样保留（子树根的 `childCount` 仍是**整树口径**，不因裁剪归零）。
 - **Swiper 裁剪（Inspector 与 agent 共用 `parseDevEcoTree`）**：`displayCount` 未配置按 1；未配置或 ≤1 时，仅 `currentIndex` 对应的直接子页面完整保留，非当前页若是 `TabContent` 最多保留两层（页根 + 直接子节点），其他类型只保留页根一层；`displayCount>1` 完全不做这套 Swiper 裁剪。不可见存根规则与 `max_nodes` 截断仍照常生效。
@@ -313,7 +314,7 @@ Host 经 `buildHarmonyAgentTools` 注册 `harmony_project`、`harmony_debug` 与
 
 ```bash
 npm run check              # 全部 JS 语法检查（含工程模型/Source Map/git 模块/e2e 模块）
-npm test                   # 205 个单元测试（含 JSON5 工程模型、签名脱敏、VLQ、双向映射、过期保护、源码断点与通知、Web DOM/CDP、git 解析与保存、ArkUI 树投影、属性合并口径与 UI 工具严格 schema）
+npm test                   # 208 个单元测试（含 JSON5 工程模型、签名脱敏、VLQ、双向映射、过期保护、源码断点与通知、Web DOM/CDP、git 解析与保存、ArkUI 树投影、属性合并口径与 UI 工具严格 schema）
 node scripts/e2e-source-map.mjs --project <root> --source entry/src/main/ets/pages/Index.ets --line 296  # 真实 Hvigor Source Map 双向验证（不依赖设备/DSH）
 node scripts/e2e-agent-tools.mjs --device 127.0.0.1:5555 --bundle <pkg> --project <root> --source entry/src/main/ets/pages/Index.ets --source-line 296 --attach   # 模拟器跑工程 + 源码断点工具（不依赖 DSH）
 npm run e2e:notify             # 断点通知链路端到端（**不依赖设备**：假 ArkVM 服务端 + 真会话 + 真工具 + 真 Host 投递）

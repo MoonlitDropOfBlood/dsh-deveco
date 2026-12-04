@@ -1502,7 +1502,9 @@ export function devEcoTreeLines (nodes) {
     if (n.borderRadius !== undefined && n.borderRadius !== null) parts.push(`borderRadius:${n.borderRadius}`)
     if (n.borderColor) parts.push(`borderColor:${n.borderColor}`)
     if (n.backgroundColor) parts.push(`backgroundColor:${n.backgroundColor}`)
-    if (n.childrenOmitted) parts.push(`+${n.hiddenDirect ?? 0} children hidden`)
+    if (n.childrenOmitted) {
+      parts.push(`+${n.hiddenDirect ?? 0} children hidden` + (n.depthLimited ? ' (depth limit)' : ''))
+    }
     out.push(parts.join(' '))
   }
   return out
@@ -1514,12 +1516,17 @@ export function devEcoTreeLines (nodes) {
  * `hiddenDirect`（被省略的直接子节点数）；每个保留节点带 `childCount`
  * （原始未裁剪树中的直接子节点总数）——前端/agent 由此知道内部还有多少孩子。
  *
+ * 深度裁剪（`maxDepth`）同理：深度超过上限的节点连同后代整体省略，边界节点
+ * （深度 == 上限）标 `depthLimited: true`——**`childCount` 仍是原始口径**，
+ * agent 由此知道「这个深度下面还有节点」，可以用 `root_id` 下钻。
+ *
  * @param {Array<object>} nodes parseDevEcoTree 的扁平节点（DFS 序，index/parentIndex/depth）
  * @param {number} cap 节点上限（4000 封顶）
  * @param {boolean} [includeAttrs] 附带全部原始属性
- * @returns {{ nodes: object[], nodeCount: number, truncated: boolean, hiddenNodes: number }}
+ * @param {number} [maxDepth] 深度上限（相对 nodes 的根，0 = 只要根）；省略/非有限数 = 不限深
+ * @returns {{ nodes: object[], nodeCount: number, truncated: boolean, hiddenNodes: number, depthLimited: boolean }}
  */
-export function devEcoToolNodes (nodes, cap = 400, includeAttrs = false) {
+export function devEcoToolNodes (nodes, cap = 400, includeAttrs = false, maxDepth = Infinity) {
   const list = Array.isArray(nodes) ? nodes : []
   const childCount = new Map()
   for (const n of list) {
@@ -1527,14 +1534,29 @@ export function devEcoToolNodes (nodes, cap = 400, includeAttrs = false) {
     if (typeof p === 'number' && p >= 0) childCount.set(p, (childCount.get(p) || 0) + 1)
   }
   const limit = Math.max(1, Math.min(Number(cap) || 400, 4000))
+  const depthLimit = Number.isFinite(maxDepth) ? Math.max(0, Math.floor(maxDepth)) : Infinity
   const items = []
   const keptStack = [] // DFS 路径上已保留的祖先摘要（下标 = depth）
   let omitFromDepth = Infinity // 该深度起整体省略（整棵子树）
   let hiddenNodes = 0
+  let depthLimited = false
   for (const n of list) {
     if (!n) continue
     const depth = Math.max(0, Number(n.depth) || 0)
     if (depth >= omitFromDepth) { hiddenNodes++; continue }
+    if (depth > depthLimit) {
+      // 深度裁剪：整棵子树省略（DFS 序里后代只会更深，同样被这里挡掉）。
+      // 只有直接子节点给边界父节点计数——更深的后代在 keptStack 里没有父节点。
+      depthLimited = true
+      hiddenNodes++
+      const parent = keptStack[depth - 1] || null
+      if (parent) {
+        parent.childrenOmitted = true
+        parent.hiddenDirect = (parent.hiddenDirect || 0) + 1
+        parent.depthLimited = true
+      }
+      continue
+    }
     if (items.length >= limit) {
       omitFromDepth = depth + 1
       hiddenNodes++
@@ -1557,7 +1579,7 @@ export function devEcoToolNodes (nodes, cap = 400, includeAttrs = false) {
     keptStack.length = depth
     keptStack.push(s)
   }
-  return { nodes: items, nodeCount: list.length, truncated: items.length < list.length, hiddenNodes }
+  return { nodes: items, nodeCount: list.length, truncated: items.length < list.length, hiddenNodes, depthLimited }
 }
 
 // ---- 按 id 定位节点 / 取子树 / 取祖先链（纯函数，供 root_id 与单节点工具用） ----

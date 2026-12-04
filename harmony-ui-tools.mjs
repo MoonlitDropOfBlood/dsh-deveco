@@ -73,9 +73,10 @@ const nodeSchema = {
     enabled: { type: 'boolean', required: true },
     clickable: { type: 'boolean', required: true },
     scrollable: { type: 'boolean', required: true },
-    childCount: { type: 'integer', required: true, description: '原始树中的直接子节点总数；Swiper/不可见/max_nodes 裁剪后仍保持原值' },
+    childCount: { type: 'integer', required: true, description: '原始树中的直接子节点总数；Swiper/不可见/max_nodes/max_depth 裁剪后仍保持原值' },
     childrenOmitted: { type: 'boolean', description: 'true = 该节点的直接子节点因裁剪未返回' },
     hiddenDirect: { type: 'integer', description: '被省略的直接子节点数（childrenOmitted 时有值）' },
+    depthLimited: { type: 'boolean', description: 'true = 该节点的直接子节点因 max_depth 未返回（childCount>0 表示下面还有节点，用 root_id 下钻）' },
     padding: sidesSchema,
     margin: sidesSchema,
     borderWidth: { type: 'number' },
@@ -127,7 +128,7 @@ function devEcoNodeLookupError (id, hit, nodes) {
 export function buildHarmonyUiTreeTool (defineTool, host) {
   return defineTool({
     name: 'harmony_ui_tree',
-    description: "Fetch the ArkUI component tree of a HarmonyOS app on a connected device/emulator through the DevEco development-debug channel — the same data DevEco Studio's ArkUI Inspector shows, including component/Builder names (viewTag) and declared padding/margin/border values (uitest dumps lack these). Invisible nodes (visible=false / Visibility.Hidden / Visibility.None) are kept as leaf stubs (visible=false) while their whole subtrees are pruned — e.g. a home page hidden behind a pushed NavDestination stays inspectable as one stub row. For Swiper with displayCount absent or <= 1, only the currentIndex page is returned in full; other pages keep only their root, plus one child level for TabContent. Requires a debuggable app; the app-side inspector socket is single-client, so close DevEco Studio's ArkUI Inspector panel first if it is open (the error message lists all prerequisites). By default targets the foreground window's app. Returns an indented tree of nodes with bounds, text and box-model declarations. Pass root_id to get only the subtree rooted at that node instead of the whole tree.",
+    description: "Fetch the ArkUI component tree of a HarmonyOS app on a connected device/emulator through the DevEco development-debug channel — the same data DevEco Studio's ArkUI Inspector shows, including component/Builder names (viewTag) and declared padding/margin/border values (uitest dumps lack these). Invisible nodes (visible=false / Visibility.Hidden / Visibility.None) are kept as leaf stubs (visible=false) while their whole subtrees are pruned — e.g. a home page hidden behind a pushed NavDestination stays inspectable as one stub row. For Swiper with displayCount absent or <= 1, only the currentIndex page is returned in full; other pages keep only their root, plus one child level for TabContent. Requires a debuggable app; the app-side inspector socket is single-client, so close DevEco Studio's ArkUI Inspector panel first if it is open (the error message lists all prerequisites). By default targets the foreground window's app. Returns an indented tree of nodes with bounds, text and box-model declarations. Pass root_id to get only the subtree rooted at that node instead of the whole tree. For an overview prefer max_depth: it keeps the top levels of EVERY branch, while max_nodes drops whole subtrees once the cap is hit in DFS order, which hides late branches such as dialogs/popups. Nodes at the depth limit keep childCount (raw direct-children count) plus childrenOmitted/depthLimited, so childCount>0 tells you there is more below — drill down with root_id and a larger max_depth.",
     parameters: {
       device: { type: 'string', description: 'Device/emulator serial as listed by hdc targets (e.g. 127.0.0.1:5555). Omit for the default target.' },
       pid: { type: 'integer', description: "Target app process id. Omit to use the foreground window's app." },
@@ -135,6 +136,7 @@ export function buildHarmonyUiTreeTool (defineTool, host) {
       format: { type: 'string', enum: ['tree', 'json'], default: 'tree', description: 'tree = compact indented text lines (default); json = the full node objects as JSON.' },
       include_attrs: { type: 'boolean', description: "Include every node's full raw attribute map (very verbose; off by default)." },
       max_nodes: { type: 'integer', description: 'Maximum number of nodes returned (default 400, capped at 4000). Truncation drops whole subtrees — the boundary parent is flagged with childrenOmitted/hiddenDirect so no half-subtree is ever returned.' },
+      max_depth: { type: 'integer', description: 'Maximum depth relative to the returned root (0 = root only; with root_id the subtree root is 0). Nodes deeper than this are omitted whole. Nodes at the limit keep childCount (raw direct-children count) with childrenOmitted/depthLimited, so childCount>0 means there is more below — drill down with root_id. Omit for no depth limit.' },
       root_id: { type: 'string', description: "Only return the subtree rooted at this node id. Accepts the device accessibility id (the '#123' shown in the UI tree, '#' optional) or a developer .id() value." },
     },
     output: {
@@ -150,6 +152,7 @@ export function buildHarmonyUiTreeTool (defineTool, host) {
           nodes: { type: 'array', items: nodeSchema, required: true },
           rootId: { type: 'string', description: '仅传 root_id 时出现：命中节点的 id' },
           rootMatchedBy: { type: 'string', enum: ['accessibilityId', 'devId', 'componentName'], description: '仅传 root_id 时出现：按哪一层命中的' },
+          depthLimit: { type: 'integer', description: '生效的 max_depth（仅传 max_depth 时出现）' },
         },
       },
       render (args, value) {
@@ -159,9 +162,17 @@ export function buildHarmonyUiTreeTool (defineTool, host) {
         const rootNote = (args && args.root_id)
           ? ` root=#${value.rootId !== undefined ? value.rootId : args.root_id} (${value.rootMatchedBy || '?'})`
           : ''
+        // 深度裁剪的边界节点带 depthLimited：告诉 agent 下面还有节点、怎么下钻。
+        const depthCut = value.nodes.some((n) => n && n.depthLimited === true)
+        let tail = ''
+        if (depthCut) {
+          tail = `（按 max_depth=${value.depthLimit} 截断至 ${value.nodes.length} 个节点；边界节点 childCount>0 表示下面还有节点，用 root_id=#id 下钻）`
+        } else if (value.truncated) {
+          tail = `（已截断至 ${value.nodes.length}，加 max_nodes 看更多）`
+        }
         const head = `ArkUI 组件树（DevEco 调试源） pid=${value.pid} ${value.packageName} 共 ${value.nodeCount} 节点`
           + rootNote
-          + (value.truncated ? `（已截断至 ${value.nodes.length}，加 max_nodes 看更多）` : '')
+          + tail
         return [{ type: 'text', text: [head, ...devEcoTreeLines(value.nodes)].join('\n') }]
       },
     },
@@ -189,7 +200,9 @@ export function buildHarmonyUiTreeTool (defineTool, host) {
         rootId = hit.id === undefined || hit.id === null ? '' : String(hit.id)
         rootMatchedBy = hit.matchedBy
       }
-      const trimmed = devEcoToolNodes(source, cap, args.include_attrs === true)
+      // 深度上限相对**返回树的根**（整树根，或 root_id 子树根——子树已重编号成 0）。
+      const depthLimit = Number.isFinite(args.max_depth) ? Math.max(0, Math.floor(args.max_depth)) : null
+      const trimmed = devEcoToolNodes(source, cap, args.include_attrs === true, depthLimit === null ? Infinity : depthLimit)
       const out = {
         source: 'deveco',
         pid: res.value.pid,
@@ -202,6 +215,7 @@ export function buildHarmonyUiTreeTool (defineTool, host) {
         out.rootId = rootId
         out.rootMatchedBy = rootMatchedBy
       }
+      if (depthLimit !== null) out.depthLimit = depthLimit
       return out
     },
     isConcurrencySafe () { return true },  // 只读、无共享状态，可并行
