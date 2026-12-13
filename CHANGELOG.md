@@ -2,6 +2,16 @@
 
 本项目的重要变更记录在此文件中。发布工作流按 `v*` 标签提取对应版本段落作为 GitHub Release 正文；版本标题格式为 `## [X.Y.Z] - YYYY-MM-DD`。
 
+## [0.11.1] - 2026-12-14
+
+### Changed
+
+- **适配 DSH 0.3.0-rc.1**：`engines.dsh` 与 peer 声明放行 `^0.3.0-rc.1`。逐面核对 0.3 的 `sidebarRightTabs` 两阶段注册、`settings.section` / `settings.section.icon`、`ctx.tools.register`、`ctx.agents.get/list`、typert Remote 描述符后确认无破坏性变更；本插件无需代码改动。
+
+### Validation
+
+- 208 项单元测试通过（`npm run check` + `npm test`）；三份 tool 的严格 output schema 自校验不变。
+
 ## [0.11.0] - 2026-12-04
 
 ### Added
