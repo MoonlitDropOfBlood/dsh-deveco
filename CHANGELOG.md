@@ -2,6 +2,17 @@
 
 本项目的重要变更记录在此文件中。发布工作流按 `v*` 标签提取对应版本段落作为 GitHub Release 正文；版本标题格式为 `## [X.Y.Z] - YYYY-MM-DD`。
 
+## [0.12.1] - 2026-12-24
+
+### Changed
+
+- **`engines.dsh` 与 DSH peer 声明改为单一区间 `>=0.2.0-rc.1 <0.4`** —— 此前是多段 `||`（`^0.2.0-rc.1 || ^0.2.1-rc.0 || ^0.3.0-rc.1`）：每升一个 DSH minor 都要补一段，漏补会让插件被版本门禁**整包静默禁用**。现在下限 = 真正支持的最低版本（`0.2.0-rc.1`，保留预发布后缀；0.1.x 无右侧边栏仍不受支持），上限 = 下一个 minor（`<0.4`，node-semver 视为 `<0.4.0-0`，0.4.0-alpha / rc 一并拒）。`engines.dsh`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-typert-protocol` 三处同写同一区间。无代码改动。
+
+### Validation
+
+- 用 DSH 门禁同一调用 `semver.satisfies(runtime, range, { includePrerelease: true })`（node-semver 7.8.6）实测 18 个版本：新旧范围**逐版本结果一致（0 差异）**——放行 0.2.0-rc.1 / 0.2.0-rc.2 / 0.2.0 / 0.2.1-rc.0 / 0.2.2-rc.5 / 0.2.9 / 0.3.0-rc.1 / 0.3.0-rc.3 / 0.3.0 / 0.3.9，拒 0.1.5 / 0.1.5-rc.3 / 0.2.0-alpha.1 / 0.4.0-alpha.1 / 0.4.0-rc.1 / 0.4.0 / 0.5.0 / 1.0.0。
+- 214 项单元测试通过（`npm run check` + `npm test`）。
+
 ## [0.12.0] - 2026-12-24
 
 ### Changed
