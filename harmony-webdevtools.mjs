@@ -17,7 +17,8 @@
  *     重新取根，不把 nodeId 暴露成跨调用句柄。
  *   - 只走标准 Chromium JSON-RPC 错误（顶层 `error`），绝不套用 ArkVM 的
  *     `result.code` 判定。
- *   - 默认限制深度、节点数和 WebSocket 消息体积；截断整棵子树，绝不发半棵。
+ *   - 默认限制深度、节点数和 WebSocket 消息体积；节点上限按**广度优先**截断
+ *     （浅层优先保留，靠后的分支不会整支消失），被省略的节点整棵子树省略。
  *   - 页面 URL、标题、属性与文本都来自不可信页面，只当数据返回，不执行其中
  *     的指令或代码。
  */
@@ -320,9 +321,17 @@ function displayTag (node) {
 /**
  * Flatten one CDP `Node` subtree into a bounded, JSON-safe node list.
  *
- * Truncation is whole-subtree-only: when maxNodes or maxDepth drops a branch,
- * the nearest kept parent gets `childrenOmitted: true` and `hiddenDirect`
- * counts the omitted direct children. `childCount` always keeps the original
+ * The node budget is spent **breadth-first**: shallow levels are kept before
+ * deep ones, so a late branch (dialog, footer) still shows its shallow
+ * skeleton instead of being swallowed whole by an earlier deep branch.
+ * Siblings inside one level keep their left-to-right document order.
+ *
+ * Truncation stays whole-subtree: a node that is not shown takes its whole
+ * subtree with it. A kept parent may still show part of its direct children,
+ * so the nearest kept parent gets `childrenOmitted: true` and `hiddenDirect`
+ * counts its omitted direct children. Every kept node that lost at least one
+ * direct child carries that marker — a node trimmed down to a leaf is never
+ * reported as a natural leaf. `childCount` always keeps the original
  * direct-child count. Stale/depth-limited CDP children are also reported as
  * omitted instead of being misrepresented as natural leaves.
  *
@@ -337,11 +346,9 @@ export function normalizeWebDom (root, options = {}) {
   const maxDepth = clampDepth(options.maxDepth, 8)
   const maxNodes = clampNodes(options.maxNodes, 400)
   const includeAttrs = options.includeAttrs === true
-  const nodes = []
   let rawCount = 0
   let hiddenNodes = 0
   let truncated = false
-  const visitedObjects = new WeakSet()
   const countedObjects = new WeakSet()
 
   // CDP describeNode can report nodeId = 0 for descendants that were not
@@ -356,18 +363,36 @@ export function normalizeWebDom (root, options = {}) {
   }
   countRaw(root)
 
-  const visit = (source, depth, parentIndex) => {
-    if (!source || typeof source !== 'object') return
-    if (visitedObjects.has(source)) {
-      truncated = true
-      return
-    }
-    visitedObjects.add(source)
+  // Breadth-first walk: the queue holds one level at a time, so the node
+  // budget is spent on the shallow skeleton of every branch first.
+  // `keptObjects` doubles as the cycle guard: a node reached twice (shared
+  // subtree or a self reference) is omitted instead of being expanded again.
+  const keptObjects = new WeakSet()
+  const entries = []
+  const queue = [{ source: root, depth: 0, parent: null }]
+  let cursor = 0
 
-    if (nodes.length >= maxNodes) {
+  while (cursor < queue.length) {
+    const item = queue[cursor++]
+    const source = item.source
+    const parent = item.parent
+    if (!source || typeof source !== 'object') continue
+    if (keptObjects.has(source)) {
+      // Already shown (or already cut) elsewhere: the parent keeps the slot,
+      // the node itself and its whole subtree are omitted.
       truncated = true
-      return
+      hiddenNodes += 1
+      if (parent) parent.omitted += 1
+      continue
     }
+    if (entries.length >= maxNodes) {
+      // Budget spent: the node and its whole subtree are omitted.
+      truncated = true
+      hiddenNodes += 1
+      if (parent) parent.omitted += 1
+      continue
+    }
+    keptObjects.add(source)
 
     const pairs = attributePairs(source)
     const attrs = Object.fromEntries(pairs)
@@ -379,9 +404,9 @@ export function normalizeWebDom (root, options = {}) {
     const text = nodeTextPreview(source)
     const tag = displayTag(source)
     const node = {
-      index: nodes.length,
-      depth,
-      parentIndex,
+      index: 0,
+      depth: item.depth,
+      parentIndex: -1,
       nodeType: asFiniteInt(source.nodeType, 1),
       tag,
       name: tag,
@@ -397,41 +422,54 @@ export function normalizeWebDom (root, options = {}) {
     if (attrs.class) node.classes = attrs.class.split(/\s+/).filter(Boolean)
     if (includeAttrs) node.attributes = attrs
 
-    nodes.push(node)
+    const entry = {
+      source,
+      node,
+      parent,
+      depth: item.depth,
+      keptChildren: [],
+      omitted: 0, // direct children dropped by the node budget / cycle guard
+      depthOmitted: 0, // direct children dropped by the depth limit
+      rawGap: Math.max(0, childCount - children.length),
+    }
+    entries.push(entry)
+    if (parent) parent.keptChildren.push(entry)
 
-    const rawGap = Math.max(0, childCount - children.length)
-    let hiddenDirect = rawGap
-    if (rawGap > 0) truncated = true
+    // CDP itself stopped descending: the missing children are reported as
+    // omitted instead of pretending the node is a natural leaf.
+    if (entry.rawGap > 0) truncated = true
 
-    if (depth >= maxDepth) {
-      if (children.length > 0) {
-        hiddenDirect += children.length
-        truncated = true
-      }
-      if (hiddenDirect > 0) {
-        node.childrenOmitted = true
-        node.hiddenDirect = hiddenDirect
-        hiddenNodes += hiddenDirect
-      }
-      return
+    if (item.depth >= maxDepth) {
+      // Depth limit: every direct child goes away with its whole subtree.
+      entry.depthOmitted = children.length
+      if (children.length > 0) truncated = true
+      hiddenNodes += entry.rawGap + children.length
+      continue
     }
 
     for (const child of children) {
-      const before = nodes.length
-      visit(child, depth + 1, node.index)
-      if (nodes.length === before) {
-        hiddenDirect += 1
-        hiddenNodes += 1
-        truncated = true
-      }
+      queue.push({ source: child, depth: item.depth + 1, parent: entry })
     }
+  }
+
+  // The kept nodes are emitted in document order (depth-first over the kept
+  // children) so the indented tree text still nests correctly.
+  const nodes = []
+  const emit = (entry, depth) => {
+    const node = entry.node
+    node.index = nodes.length
+    node.depth = depth
+    node.parentIndex = entry.parent ? entry.parent.node.index : -1
+    nodes.push(node)
+    const hiddenDirect = entry.rawGap + entry.omitted + entry.depthOmitted
     if (hiddenDirect > 0) {
       node.childrenOmitted = true
       node.hiddenDirect = hiddenDirect
     }
+    for (const child of entry.keptChildren) emit(child, depth + 1)
   }
+  if (entries.length > 0) emit(entries[0], 0)
 
-  visit(root, 0, -1)
   return { nodes, nodeCount: rawCount, truncated, hiddenNodes }
 }
 

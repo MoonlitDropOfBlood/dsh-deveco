@@ -1309,8 +1309,9 @@ test('devEcoTreeLines marks parents with omitted children', () => {
   assert.equal(lines[2], '  List (0,0,5,5) +4 children hidden (depth limit)')
 })
 
-test('devEcoToolNodes drops whole subtrees and flags the boundary parent', () => {
-  // 10 节点：root(0) → a(1,d1) → a1(2,d2)/a2(2,d2)；b(4,d1)；c(6,d1) → c1(7,d2)
+test('devEcoToolNodes keeps a breadth-first prefix and flags every boundary parent', () => {
+  // 10 节点：root(0) → a(1,d1) → a1(2,d2)/a2(3,d2)；b(4,d1)；c(5,d1) → c1(6,d2)
+  //          → c1x(7,d3)/c1y(8,d3)；d(9,d1)
   const mk = (index, depth, parentIndex, name) => ({
     index, depth, parentIndex, name, componentName: '', className: name, kind: 'build-in',
     text: '', devId: '', accessibilityId: String(index), bounds: { left: 0, top: 0, right: 1, bottom: 1 },
@@ -1327,16 +1328,39 @@ test('devEcoToolNodes drops whole subtrees and flags the boundary parent', () =>
   assert.equal(r.nodeCount, 10)
   assert.equal(r.truncated, true)
   assert.equal(r.nodes.length, 5)              // 恰好 5 个整节点，无半棵
-  // 保留的是 DFS 前缀：root, a, a1, a2, b —— c 子树与 d 整体省略
-  assert.deepEqual(r.nodes.map((n) => n.name), ['root', 'a', 'a1', 'a2', 'b'])
-  // 被省略处的最近保留祖先（root）标记：c、d 两个直接子节点被省略
-  const root = r.nodes[0]
-  assert.equal(root.childrenOmitted, true)
-  assert.equal(root.hiddenDirect, 2)
-  // 每个保留节点都有 childCount（完整树口径）
-  assert.equal(r.nodes[1].childCount, 2)  // a → a1, a2
-  assert.equal(root.childCount, 4)        // root → a, b, c, d
-  assert.equal(r.nodes[4].childCount, 0)  // b 无子节点
+  // 广度优先：浅层先占名额，同层从左到右；输出仍是文档序（DFS 前序）
+  assert.deepEqual(r.nodes.map((n) => n.name), ['root', 'a', 'b', 'c', 'd'])
+  // index 重编号 0..n-1，parentIndex 重映射到输出位置（根 -1）
+  assert.deepEqual(r.nodes.map((n) => [n.index, n.parentIndex]), [[0, -1], [1, 0], [2, 0], [3, 0], [4, 0]])
+  assert.equal(r.hiddenNodes, 5)
+  assert.equal(r.depthLimited, false)          // 没有一个节点是被深度上限省略的
+  const byName = new Map(r.nodes.map((n) => [n.name, n]))
+  // root：4 个直接子节点全部保留 → 不带任何省略标记
+  assert.equal(byName.get('root').childCount, 4)
+  assert.equal(byName.get('root').childrenOmitted, undefined)
+  assert.equal(byName.get('root').hiddenDirect, undefined)
+  assert.equal(byName.get('root').depthLimited, undefined)
+  // a：a1/a2 被 max_nodes 省略 → childrenOmitted + hiddenDirect=2；不是深度裁剪，不标 depthLimited
+  assert.equal(byName.get('a').childCount, 2)
+  assert.equal(byName.get('a').childrenOmitted, true)
+  assert.equal(byName.get('a').hiddenDirect, 2)
+  assert.equal(byName.get('a').depthLimited, undefined)
+  // b / d：无子节点 → 无标记
+  assert.equal(byName.get('b').childCount, 0)
+  assert.equal(byName.get('b').childrenOmitted, undefined)
+  assert.equal(byName.get('b').hiddenDirect, undefined)
+  assert.equal(byName.get('d').childCount, 0)
+  assert.equal(byName.get('d').childrenOmitted, undefined)
+  // c：c1 被省略（c1 整棵子树带走）
+  assert.equal(byName.get('c').childCount, 1)
+  assert.equal(byName.get('c').childrenOmitted, true)
+  assert.equal(byName.get('c').hiddenDirect, 1)
+  // 「是 BFS 不是 DFS」：浅但靠后的 a1/a2 被省略，同层靠后的 c/d 反而保留
+  const names = r.nodes.map((n) => n.name)
+  assert.equal(names.includes('a1'), false)
+  assert.equal(names.includes('a2'), false)
+  assert.ok(names.includes('c'))
+  assert.ok(names.includes('d'))
   // 未截断时不标记
   const full = devEcoToolNodes(nodes, 400)
   assert.equal(full.truncated, false)
@@ -1344,6 +1368,68 @@ test('devEcoToolNodes drops whole subtrees and flags the boundary parent', () =>
   assert.equal(full.nodes.some((n) => n.childrenOmitted), false)
   // cap 封顶 4000
   assert.equal(devEcoToolNodes(nodes, 99999).nodes.length, 10)
+})
+
+test('devEcoToolNodes spends the node quota on shallow levels and flags partially kept parents', () => {
+  const mk = (index, depth, parentIndex, name) => ({
+    index, depth, parentIndex, name, componentName: '', className: name, kind: 'build-in',
+    text: '', devId: '', accessibilityId: String(index), bounds: { left: 0, top: 0, right: 1, bottom: 1 },
+    visible: true, enabled: true, clickable: false, scrollable: false,
+  })
+  // 宽树：root(0) → x(1)/y(4)/z(7)，各带 2 个子节点（共 10 节点）
+  const nodes = [
+    mk(0, 0, -1, 'root'),
+    mk(1, 1, 0, 'x'), mk(2, 2, 1, 'x1'), mk(3, 2, 1, 'x2'),
+    mk(4, 1, 0, 'y'), mk(5, 2, 4, 'y1'), mk(6, 2, 4, 'y2'),
+    mk(7, 1, 0, 'z'), mk(8, 2, 7, 'z1'), mk(9, 2, 7, 'z2'),
+  ]
+  // cap=4：整层（root + x/y/z）占满名额，孙节点整支省略
+  const r4 = devEcoToolNodes(nodes, 4)
+  assert.deepEqual(r4.nodes.map((n) => n.name), ['root', 'x', 'y', 'z'])
+  assert.deepEqual(r4.nodes.map((n) => n.index), [0, 1, 2, 3])
+  assert.deepEqual(r4.nodes.map((n) => n.parentIndex), [-1, 0, 0, 0])
+  assert.equal(r4.hiddenNodes, 6)
+  const byName4 = new Map(r4.nodes.map((n) => [n.name, n]))
+  // 三个子节点都是「部分保留」：直接子节点一个没留，但都是被 max_nodes 省略的
+  for (const name of ['x', 'y', 'z']) {
+    assert.equal(byName4.get(name).childCount, 2)
+    assert.equal(byName4.get(name).childrenOmitted, true)
+    assert.equal(byName4.get(name).hiddenDirect, 2)
+    assert.equal(byName4.get(name).depthLimited, undefined)
+  }
+  // cap=6：第二层从左到右截断（x 的两个子节点全留），输出仍是文档序
+  const r6 = devEcoToolNodes(nodes, 6)
+  assert.deepEqual(r6.nodes.map((n) => n.name), ['root', 'x', 'x1', 'x2', 'y', 'z'])
+  assert.deepEqual(r6.nodes.map((n) => n.index), [0, 1, 2, 3, 4, 5])
+  assert.equal(r6.hiddenNodes, 4)
+  const byName6 = new Map(r6.nodes.map((n) => [n.name, n]))
+  assert.equal(byName6.get('x').childrenOmitted, undefined)   // x 的子节点全保留 → 不标记
+  assert.equal(byName6.get('x').hiddenDirect, undefined)
+  assert.equal(byName6.get('y').childrenOmitted, true)
+  assert.equal(byName6.get('y').hiddenDirect, 2)
+  assert.equal(byName6.get('z').childrenOmitted, true)
+  assert.equal(byName6.get('z').hiddenDirect, 2)
+})
+
+test('devEcoToolNodes survives broken parent links without looping or duplicating nodes', () => {
+  const mk = (index, depth, parentIndex, name) => ({
+    index, depth, parentIndex, name, componentName: '', className: name, kind: 'build-in',
+    text: '', devId: '', accessibilityId: String(index), bounds: { left: 0, top: 0, right: 1, bottom: 1 },
+    visible: true, enabled: true, clickable: false, scrollable: false,
+  })
+  // 脏数据：parentIndex 指向自己 / 指向不存在的 index / 父子成环
+  const dirty = [
+    { ...mk(0, 0, -1, 'self'), parentIndex: 0 },
+    mk(1, 1, 42, 'ghost'),
+    mk(2, 1, 3, 'loopA'), mk(3, 1, 2, 'loopB'),
+  ]
+  const r = devEcoToolNodes(dirty, 400)
+  assert.ok(Array.isArray(r.nodes))
+  assert.equal(r.nodeCount, 4)
+  const names = r.nodes.map((n) => n.name)
+  // 每个输入节点最多出现一次
+  assert.equal(new Set(names).size, names.length)
+  assert.ok(names.length <= dirty.length)
 })
 
 test('devEcoToolNodes limits depth, keeps raw childCount and flags the boundary', () => {
@@ -2939,6 +3025,26 @@ function fixtureWebDom () {
   }
 }
 
+/**
+ * 宽树夹具（maxNodes 的广度优先断言用）：根下 3 个子节点，各带 2 个孙节点，
+ * 共 10 节点。刻意做成「宽而浅」，好区分 BFS 与 DFS 前缀。
+ */
+function fixtureWebDomWide () {
+  const el = (name, kids) => ({
+    nodeId: 0,
+    nodeType: 1,
+    nodeName: name.toUpperCase(),
+    localName: name,
+    childNodeCount: kids.length,
+    children: kids,
+  })
+  return el('root', [
+    el('c1', [el('g1', []), el('g2', [])]),
+    el('c2', [el('g3', []), el('g4', [])]),
+    el('c3', [el('g5', []), el('g6', [])]),
+  ])
+}
+
 test('parseWebDebugSockets extracts every ArkWeb socket and ignores unrelated entries', () => {
   const text = [
     '0000: 00000002 00000000 00010000 0001 01 1001 @webview_devtools_remote_38532',
@@ -3025,6 +3131,88 @@ test('normalizeWebDom preserves attributes, text, child counts and whole-subtree
   assert.equal(nodeLimited.nodes.length, 2)
   assert.equal(nodeLimited.nodes[1].childrenOmitted, true)
   assert.equal(nodeLimited.nodes[1].hiddenDirect, 1)
+})
+
+test('normalizeWebDom spends the node budget breadth-first and flags partially kept parents', () => {
+  const wide = fixtureWebDomWide()
+  // maxNodes=4：整层（root + c1/c2/c3）占满名额，孙节点整支省略
+  const four = normalizeWebDom(wide, { maxDepth: 8, maxNodes: 4 })
+  assert.equal(four.nodes.length, 4)
+  assert.equal(four.nodeCount, 10)
+  assert.equal(four.truncated, true)
+  assert.equal(four.hiddenNodes, 6)
+  // 输出仍按文档序，index 重编号 0..n-1
+  assert.deepEqual(four.nodes.map((n) => n.tag), ['root', 'c1', 'c2', 'c3'])
+  assert.deepEqual(four.nodes.map((n) => n.index), [0, 1, 2, 3])
+  assert.deepEqual(four.nodes.map((n) => n.parentIndex), [-1, 0, 0, 0])
+  // 三个子节点都是「部分保留」：直接子节点一个没留，都带 childrenOmitted/hiddenDirect
+  for (const node of four.nodes.slice(1)) {
+    assert.equal(node.childCount, 2)
+    assert.equal(node.childrenOmitted, true)
+    assert.equal(node.hiddenDirect, 2)
+  }
+  // maxNodes=5：第二层从左到右截断（c1 的 g1 留下），其余子节点的孙节点整支省略
+  const five = normalizeWebDom(wide, { maxDepth: 8, maxNodes: 5 })
+  assert.equal(five.nodes.length, 5)
+  assert.equal(five.truncated, true)
+  assert.equal(five.hiddenNodes, 5)
+  assert.deepEqual(five.nodes.map((n) => n.tag), ['root', 'c1', 'g1', 'c2', 'c3'])
+  const byTag = new Map(five.nodes.map((n) => [n.tag, n]))
+  assert.equal(byTag.get('c1').childrenOmitted, true)
+  assert.equal(byTag.get('c1').hiddenDirect, 1)
+  assert.equal(byTag.get('c2').childrenOmitted, true)
+  assert.equal(byTag.get('c2').hiddenDirect, 2)
+  assert.equal(byTag.get('c3').childrenOmitted, true)
+  assert.equal(byTag.get('c3').hiddenDirect, 2)
+})
+
+test('normalizeWebDom keeps the childrenOmitted invariant across every node budget', () => {
+  const wide = fixtureWebDomWide()
+  for (const maxNodes of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 400]) {
+    const value = normalizeWebDom(wide, { maxDepth: 8, maxNodes })
+    // 每个保留节点实际保留了几个直接子节点
+    const keptChildren = new Map()
+    for (const node of value.nodes) keptChildren.set(node.index, 0)
+    for (const node of value.nodes) {
+      if (node.parentIndex >= 0) {
+        keptChildren.set(node.parentIndex, (keptChildren.get(node.parentIndex) || 0) + 1)
+      }
+    }
+    for (const node of value.nodes) {
+      const lost = node.childCount - (keptChildren.get(node.index) || 0)
+      if (lost <= 0) continue
+      // 任何「有直接子节点被省略」的保留节点都必须带 childrenOmitted，且 hiddenDirect 覆盖丢失数
+      assert.equal(node.childrenOmitted, true, `maxNodes=${maxNodes} ${node.tag} 缺 childrenOmitted`)
+      assert.ok(node.hiddenDirect >= lost, `maxNodes=${maxNodes} ${node.tag} hiddenDirect=${node.hiddenDirect} < 丢失 ${lost}`)
+    }
+  }
+})
+
+test('normalizeWebDom survives self references and shared subtrees without looping', () => {
+  // 自引用：children 里含自身
+  const selfRef = { nodeId: 0, nodeType: 1, nodeName: 'SELF', localName: 'self', childNodeCount: 1, children: [] }
+  selfRef.children.push(selfRef)
+  const selfValue = normalizeWebDom(selfRef, { maxDepth: 8, maxNodes: 10 })
+  assert.equal(selfValue.nodes.length, 1)
+  assert.equal(selfValue.truncated, true)
+  assert.equal(selfValue.nodes[0].childrenOmitted, true)
+  // 共享子树：同一个对象出现两次
+  const shared = {
+    nodeId: 1, nodeType: 1, nodeName: 'SHARED', localName: 'shared', childNodeCount: 2,
+    children: [
+      { nodeId: 2, nodeType: 1, nodeName: 'S1', localName: 's1', childNodeCount: 0, children: [] },
+      { nodeId: 3, nodeType: 1, nodeName: 'S2', localName: 's2', childNodeCount: 0, children: [] },
+    ],
+  }
+  const sharedRoot = {
+    nodeId: 4, nodeType: 1, nodeName: 'ROOT', localName: 'root', childNodeCount: 2,
+    children: [shared, shared],
+  }
+  const sharedValue = normalizeWebDom(sharedRoot, { maxDepth: 8, maxNodes: 10 })
+  assert.equal(sharedValue.truncated, true)
+  const tags = sharedValue.nodes.map((n) => n.tag)
+  assert.equal(new Set(tags).size, tags.length)   // 同一对象不重复展开
+  assert.ok(sharedValue.nodes.length < 6)
 })
 
 test('normalizeWebDom counts descendants even when CDP reports nodeId=0 for unpushed nodes', () => {
@@ -4014,6 +4202,29 @@ test('harmony_ui_tree with include_attrs and max_nodes still matches the strict 
   assert.equal(truncated.nodes[0].childrenOmitted, true)
 })
 
+test('harmony_ui_tree max_nodes keeps a breadth-first prefix and says so in the rendered text', async () => {
+  const { tree } = mkUiToolFixture()
+  // 夹具树：10 PageRoot → 11 dup(Column) → 12 leaf；13 Label(Text)
+  const value = await tree.execute({ max_nodes: 2 })
+  assertToolOutputMatchesSchema(tree.output.schema, value, 'harmony_ui_tree(max_nodes=2)')
+  assert.equal(value.truncated, true)
+  assert.equal(value.nodeCount, 4)
+  // 广度优先：根 + 第一层最左的兄弟（11），而不是 DFS 序的根 + 11 + 12
+  assert.deepEqual(value.nodes.map((n) => n.accessibilityId), ['10', '11'])
+  assert.deepEqual(value.nodes.map((n) => [n.index, n.parentIndex]), [[0, -1], [1, 0]])
+  // 根的另一个直接子节点（13）被省略 → 根带 childrenOmitted
+  assert.equal(value.nodes[0].childCount, 2)
+  assert.equal(value.nodes[0].childrenOmitted, true)
+  assert.equal(value.nodes[0].hiddenDirect, 1)
+  // 11 的子节点（12）被省略 → 11 也带 childrenOmitted
+  assert.equal(value.nodes[1].childrenOmitted, true)
+  assert.equal(value.nodes[1].hiddenDirect, 1)
+  // 文本里说清是广度优先截断；旧文案（加 max_nodes 看更多）已不存在
+  const text = tree.output.render({ max_nodes: 2 }, value)[0].text
+  assert.ok(text.includes('广度优先'))
+  assert.equal(text.includes('加 max_nodes 看更多'), false)
+})
+
 test('harmony_ui_tree max_depth returns a shallow skeleton and flags what lies below', async () => {
   const { tree } = mkUiToolFixture()
   const value = await tree.execute({ max_depth: 1 })
@@ -4205,4 +4416,3 @@ test('harmony_ui_node requires an id parameter and takes no tree-only parameters
   assert.equal(tree.parameters.root_id.type, 'string')
   assert.equal(Object.hasOwn(tree.parameters.root_id, 'required'), false)
 })
-

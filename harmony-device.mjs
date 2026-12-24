@@ -1511,16 +1511,35 @@ export function devEcoTreeLines (nodes) {
 }
 
 /**
- * agent 工具面的节点裁剪：**整棵子树保留/省略，绝不发半棵**。超出 cap 的节点
- * 连同其后代整体省略；被省略节点的最近保留祖先标 `childrenOmitted: true` 与
- * `hiddenDirect`（被省略的直接子节点数）；每个保留节点带 `childCount`
- * （原始未裁剪树中的直接子节点总数）——前端/agent 由此知道内部还有多少孩子。
+ * agent 工具面的节点裁剪：**广度优先（BFS）前缀保留**。
  *
- * 深度裁剪（`maxDepth`）同理：深度超过上限的节点连同后代整体省略，边界节点
- * （深度 == 上限）标 `depthLimited: true`——**`childCount` 仍是原始口径**，
- * agent 由此知道「这个深度下面还有节点」，可以用 `root_id` 下钻。
+ * 为什么不是 DFS 前缀（2026-12 用户要求）：DFS 前缀下，靠后的分支（弹窗/对话框）
+ * 会被整支吞掉——agent 常常因此看不到弹窗。BFS 让浅层骨架先占名额：每一层的
+ * 兄弟按输入顺序从左到右取，末层从左到右截断，于是「浅层全景」先到手，具体分支
+ * 再用 `root_id` 下钻。
  *
- * @param {Array<object>} nodes parseDevEcoTree 的扁平节点（DFS 序，index/parentIndex/depth）
+ * 语义（顺序固定）：
+ * 1. **深度上限优先**：`depth > depthLimit` 的节点省略；被深度上限省略的直接子
+ *    子节点使父节点带 `depthLimited: true`（`childCount` 仍是原始口径，agent 由此
+ *    知道「下面还有节点」，可以用 `root_id` 下钻）。
+ * 2. **节点上限按层序取**：在通过深度上限的节点里按 BFS 取前 `limit` 个保留；
+ *    到达上限后该层剩余节点与更深的所有层全部省略。被省略节点的后代一律省略
+ *    （绝不发「半棵被省略节点的子树」）。
+ * 3. **输出仍按输入的文档序（DFS 序）**，缩进树文本才能正确嵌套；但 `index`
+ *    重编号为 0..n-1，`parentIndex` 重映射到输出数组里的位置（根为 -1）——保留
+ *    集合不再是输入前缀，原来的 index 不再连续。
+ *
+ * 标记口径：
+ * - `childCount`：原始未裁剪树中的直接子节点总数。
+ * - `hiddenDirect`：**输入列表里未被保留的直接子节点数** ＋ parse 层已有的
+ *   `hiddenDirect`（不可见存根/Swiper 裁剪已经在 parse 层剪掉的子节点不在列表里，
+ *   要补回来）。`hiddenDirect > 0` 才挂 `childrenOmitted` 与 `hiddenDirect`。
+ *   **保留的父节点可能一部分直接子节点保留、一部分省略**——这是 BFS 与旧 DFS
+ *   行为的唯一结构性差别。
+ * - `depthLimited: true` 只在「被省略的直接子节点里至少有一个是因为深度上限」
+ *   时出现；被 `max_nodes` 省略的子节点**不得**打这个标记。
+ *
+ * @param {Array<object>} nodes parseDevEcoTree 的扁平节点（index/parentIndex/depth）
  * @param {number} cap 节点上限（4000 封顶）
  * @param {boolean} [includeAttrs] 附带全部原始属性
  * @param {number} [maxDepth] 深度上限（相对 nodes 的根，0 = 只要根）；省略/非有限数 = 不限深
@@ -1528,58 +1547,143 @@ export function devEcoTreeLines (nodes) {
  */
 export function devEcoToolNodes (nodes, cap = 400, includeAttrs = false, maxDepth = Infinity) {
   const list = Array.isArray(nodes) ? nodes : []
-  const childCount = new Map()
-  for (const n of list) {
-    const p = n && n.parentIndex
-    if (typeof p === 'number' && p >= 0) childCount.set(p, (childCount.get(p) || 0) + 1)
-  }
   const limit = Math.max(1, Math.min(Number(cap) || 400, 4000))
   const depthLimit = Number.isFinite(maxDepth) ? Math.max(0, Math.floor(maxDepth)) : Infinity
-  const items = []
-  const keptStack = [] // DFS 路径上已保留的祖先摘要（下标 = depth）
-  let omitFromDepth = Infinity // 该深度起整体省略（整棵子树）
-  let hiddenNodes = 0
+
+  // ---- 1. 由 parentIndex 建邻接表（父 → 子节点数组，保持输入顺序）----
+  // 为什么不假设「输入一定是 DFS 序」：层序遍历要靠结构，不能靠数组位置；
+  // 环/自引用/找不到父的节点都要有兜底，不能死循环。
+  const keyOf = new Array(list.length)
+  const byIndex = new Map()
+  for (let i = 0; i < list.length; i++) {
+    const n = list[i]
+    const raw = n && typeof n === 'object' ? Number(n.index) : NaN
+    const key = Number.isFinite(raw) ? raw : i
+    keyOf[i] = key
+    if (!byIndex.has(key)) byIndex.set(key, i)
+  }
+  const parentOf = new Array(list.length).fill(null)
+  const childrenOf = new Map()
+  const roots = []
+  for (let i = 0; i < list.length; i++) {
+    const n = list[i]
+    const p = n && typeof n === 'object' ? Number(n.parentIndex) : NaN
+    let parent = null
+    if (Number.isFinite(p) && p >= 0 && p !== keyOf[i]) {
+      const cand = byIndex.get(p)
+      if (cand !== undefined && cand !== i) parent = cand
+    }
+    parentOf[i] = parent
+    if (parent === null) {
+      roots.push(i)
+    } else {
+      const kids = childrenOf.get(parent)
+      if (kids) kids.push(i)
+      else childrenOf.set(parent, [i])
+    }
+  }
+
+  // ---- 2. BFS 层序遍历（根先，兄弟按输入顺序从左到右）----
+  const order = []
+  const visited = new Set()
+  const queue = []
+  for (const r of roots) {
+    if (visited.has(r)) continue
+    visited.add(r)
+    queue.push(r)
+  }
+  let head = 0
+  for (;;) {
+    while (head < queue.length) {
+      const pos = queue[head++]
+      order.push(pos)
+      const kids = childrenOf.get(pos)
+      if (!kids) continue
+      for (const c of kids) {
+        if (visited.has(c)) continue
+        visited.add(c)
+        queue.push(c)
+      }
+    }
+    // 异常数据（环/孤立节点）：根走完后仍有未访问节点，按输入顺序补进队列
+    // 继续 BFS，保证每个输入节点恰好被考虑一次。
+    let added = false
+    for (let i = 0; i < list.length; i++) {
+      if (visited.has(i)) continue
+      visited.add(i)
+      queue.push(i)
+      added = true
+      break
+    }
+    if (!added) break
+  }
+
+  // ---- 3. 逐节点判定：深度上限优先，其次广度优先节点上限 ----
+  // status: 'kept'（保留）/ 'depth'（被深度上限省略）/ 'cap'（被 max_nodes 省略）
+  // 初始为 null（未知）：异常数据里父节点可能还没被处理过，此时不能当成「被省略」。
+  const status = new Array(list.length).fill(null)
+  let keptCount = 0
   let depthLimited = false
-  for (const n of list) {
-    if (!n) continue
+  for (const pos of order) {
+    const n = list[pos]
+    if (!n || typeof n !== 'object') { status[pos] = 'cap'; continue }
     const depth = Math.max(0, Number(n.depth) || 0)
-    if (depth >= omitFromDepth) { hiddenNodes++; continue }
-    if (depth > depthLimit) {
-      // 深度裁剪：整棵子树省略（DFS 序里后代只会更深，同样被这里挡掉）。
-      // 只有直接子节点给边界父节点计数——更深的后代在 keptStack 里没有父节点。
-      depthLimited = true
-      hiddenNodes++
-      const parent = keptStack[depth - 1] || null
-      if (parent) {
-        parent.childrenOmitted = true
-        parent.hiddenDirect = (parent.hiddenDirect || 0) + 1
-        parent.depthLimited = true
-      }
-      continue
-    }
-    if (items.length >= limit) {
-      omitFromDepth = depth + 1
-      hiddenNodes++
-      const parent = keptStack[depth - 1] || null
-      if (parent) {
-        parent.childrenOmitted = true
-        parent.hiddenDirect = (parent.hiddenDirect || 0) + 1
-      }
-      continue
-    }
+    const p = parentOf[pos]
+    const parentStatus = p === null ? null : status[p]
+    let st
+    if (depth > depthLimit) st = 'depth'
+    else if (parentStatus === 'depth') st = 'depth'
+    else if (parentStatus === 'cap') st = 'cap'
+    else if (keptCount >= limit) st = 'cap'
+    else { st = 'kept'; keptCount++ }
+    status[pos] = st
+    if (st === 'depth') depthLimited = true
+  }
+
+  // ---- 4. 保留集合按输入文档序输出（缩进树文本要靠它正确嵌套）----
+  const kept = []
+  for (let i = 0; i < list.length; i++) if (status[i] === 'kept') kept.push(i)
+  const outPos = new Map()
+  for (let k = 0; k < kept.length; k++) outPos.set(kept[k], k)
+
+  // ---- 5. 投影 + 标记 ----
+  const items = []
+  for (const pos of kept) {
+    const n = list[pos]
     const s = devEcoNodeSummary(n, includeAttrs)
     if (!s) continue
+    // 保留集合不再是输入前缀 → index 必须重编号，parentIndex 重映射到输出位置
+    s.index = outPos.get(pos)
+    const p = parentOf[pos]
+    s.parentIndex = (p !== null && outPos.has(p)) ? outPos.get(p) : -1
+    const kids = childrenOf.get(pos) || []
     // parseDevEcoTree 已保存原始直接子节点数；裁剪后的扁平列表只作旧输入回退。
-    s.childCount = Number.isFinite(n.childCount) ? n.childCount : (childCount.get(n.index) || 0)
-    if (n.childrenOmitted) {
-      s.childrenOmitted = true
-      s.hiddenDirect = Math.max(0, Number(n.hiddenDirect) || 0)
+    s.childCount = Number.isFinite(n.childCount) ? n.childCount : kids.length
+    let hiddenDirect = 0
+    let depthOmitted = false
+    for (const c of kids) {
+      if (status[c] === 'kept') continue
+      hiddenDirect++
+      if (status[c] === 'depth') depthOmitted = true
     }
+    // parse 层已剪掉的子节点（不可见存根/Swiper）不在列表里，要补回计数
+    if (n.childrenOmitted) hiddenDirect += Math.max(0, Number(n.hiddenDirect) || 0)
+    if (hiddenDirect > 0) {
+      s.childrenOmitted = true
+      s.hiddenDirect = hiddenDirect
+    }
+    // 只有「因深度上限被省略的直接子节点」才打 depthLimited；被 max_nodes
+    // 省略的子节点不标——两种原因要能分开（root_id 下钻的提示不一样）。
+    if (depthOmitted) s.depthLimited = true
     items.push(s)
-    keptStack.length = depth
-    keptStack.push(s)
   }
-  return { nodes: items, nodeCount: list.length, truncated: items.length < list.length, hiddenNodes, depthLimited }
+  return {
+    nodes: items,
+    nodeCount: list.length,
+    truncated: items.length < list.length,
+    hiddenNodes: list.length - keptCount,
+    depthLimited,
+  }
 }
 
 // ---- 按 id 定位节点 / 取子树 / 取祖先链（纯函数，供 root_id 与单节点工具用） ----

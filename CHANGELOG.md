@@ -2,6 +2,17 @@
 
 本项目的重要变更记录在此文件中。发布工作流按 `v*` 标签提取对应版本段落作为 GitHub Release 正文；版本标题格式为 `## [X.Y.Z] - YYYY-MM-DD`。
 
+## [0.12.0] - 2026-12-24
+
+### Changed
+
+- **两个 agent 工具的 `max_nodes` 改为广度优先（BFS）截断** —— `harmony_ui_tree`（ArkUI 组件树）与 `harmony_web_dom`（Web DOM 快照）的节点上限不再按 DFS 序取前缀，而是**按层序取**：深度上限先生效，节点上限在通过深度上限的节点里**浅层先占名额**，同层兄弟保持输入从左到右、末层从左到右截断，到上限后该层剩余节点与更深的所有层全部省略。**被省略的节点整棵子树省略，绝不发半棵**；但**保留的父节点可能一部分直接子节点保留、一部分省略**——所以任何「有直接子节点被省略」的保留节点都带 `childrenOmitted: true` + `hiddenDirect`（省略的直接子节点数；ArkUI 侧还要加上 parse 层已有的 `hiddenDirect`）。输出数组**仍按文档序**排列，`index` 重编号 0..n-1、`parentIndex` 重映射到输出位置（根 -1）。ArkUI 侧的 `depthLimited: true` 仍只标「因深度上限被省略」的直接子节点，被 `max_nodes` 省略的**不标**。此前 `max_nodes` 的 DFS 前缀会让**弹窗 / 对话框这类靠后的分支被整支吞掉**，agent 常常看不到弹窗；改广度优先后浅层骨架先到手，末层从左到右截断。
+
+### Validation
+
+- 214 项单元测试通过（`npm run check` + `npm test`）；新增 BFS 口径回归用例：ArkUI 侧 `devEcoToolNodes` 的浅层优先 / 部分保留父节点标记 / 脏 `parentIndex` 不死循环，Web DOM 侧 `normalizeWebDom` 的广度优先节点预算、跨各档 `maxNodes` 的 `childrenOmitted`/`hiddenDirect` 不变量与自引用 / 共享子树，以及 `harmony_ui_tree` 工具层 `max_nodes` 的严格 output schema 与渲染文案。
+- `npm run e2e:webdom` 通过（Web DOM e2e: PASS，targets=1 nodes=7 subtree=4）。
+
 ## [0.11.1] - 2026-12-14
 
 ### Changed

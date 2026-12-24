@@ -523,7 +523,7 @@ function buildHarmonyWebDomTool (defineTool, host) {
       target_id: { type: 'string', description: 'DevTools target id from the targets action. Required when more than one page target exists.' },
       selector: { type: 'string', description: 'snapshot: CSS selector for the subtree root (DOM.querySelector). Omit for the document.' },
       depth: { type: 'integer', description: 'snapshot: maximum DOM depth (default 8, capped at 32).' },
-      max_nodes: { type: 'integer', description: 'snapshot: maximum nodes returned (default 400, capped at 4000); truncation removes whole subtrees.' },
+      max_nodes: { type: 'integer', description: 'snapshot: maximum nodes returned (default 400, capped at 4000); truncation is breadth-first — shallow levels first, the boundary level cut left-to-right — and an omitted node\'s whole subtree is omitted.' },
       include_attrs: { type: 'boolean', description: 'snapshot: include every element attribute (verbose; off by default).' },
       include_html: { type: 'boolean', description: 'snapshot: also return outerHTML for the selected subtree.' },
       format: { type: 'string', enum: ['tree', 'json', 'html'], default: 'tree', description: 'tree = indented DOM (default); json = full node objects; html = print outerHTML (implies include_html).' },
@@ -560,7 +560,7 @@ function buildHarmonyWebDomTool (defineTool, host) {
           return [{ type: 'text', text: value.html || '(empty outerHTML)' }]
         }
         const head = `Web DOM · ${target.title || target.id || '-'} ${target.url || ''} · ${value.nodeCount} 节点`
-          + (value.truncated ? `（已截断至 ${value.nodes.length}，加 max_nodes/depth 看更多）` : '')
+          + (value.truncated ? `（已按广度优先截断至 ${value.nodes.length}，浅层优先保留；加 max_nodes/depth 看更多）` : '')
         const lines = [head, ...webDomTreeLines(value.nodes)]
         if (value.html) lines.push('', 'outerHTML:', value.html)
         return [{ type: 'text', text: lines.join('\n') }]
