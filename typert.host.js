@@ -582,6 +582,13 @@ const pathRequestSchema = z
   })
   .readonly();
 
+const readTextFileRequestSchema = z
+  .object({
+    path: z.string().readonly(),
+    sessionId: z.string().optional().readonly(),
+  })
+  .readonly();
+
 // ---- git (file viewer) schemas ---------------------------------------------
 
 /** Why git information is not available for a file. */
@@ -750,9 +757,9 @@ export const TYPERT = {
       "Persist the HarmonyOS Command Line Tools path (clears studioPath; empty string clears the field).",
       "/**\n * Persist the HarmonyOS Command Line Tools path. Writing CLT clears studioPath (mutual exclusion).\n * @param request - `{ path }` absolute CLT root, or empty string to clear.\n */"),
 
-    iv("readTextFile", pathRequestSchema, readTextFileValueSchema,
-      "Read a UTF-8 text file from an absolute host path (2 MiB cap) for the .ets sidebar viewer.",
-      "/**\n * Read a UTF-8 text file from an absolute host path for the .ets viewer.\n * @param request - `{ path }` absolute host path.\n * @returns `{ path, content, bytes, truncated }`.\n */"),
+    iv("readTextFile", readTextFileRequestSchema, readTextFileValueSchema,
+      "Read a UTF-8 text file (2 MiB cap) for the .ets sidebar viewer: an absolute host path, or a path relative to the session's working directory.",
+      "/**\n * Read a UTF-8 text file for the .ets viewer.\n * @param request - `{ path, sessionId? }`; `path` is absolute or session-relative.\n * @returns `{ path, content, bytes, truncated }`.\n */"),
 
     iv("fileGitInfo", fileGitInfoRequestSchema, fileGitInfoValueSchema,
       "Read the git status of one file for the .ets viewer's gutter: branch, working-tree state and the changed line numbers. Never fails the viewer — when git is missing, the folder is not a repository, or a git command fails, it answers `{ available: false, reason }`.",
@@ -885,10 +892,10 @@ export const TYPERT = {
           {
             kind: "method",
             name: "readTextFile",
-            signature: "@Remote('readTextFile') async readTextFile(request: HarmonyDevEcoPathRequest): Promise<HarmonyDevEcoReadTextFileResult>",
-            summary: "Read a UTF-8 text file from an absolute host path (2 MiB cap).",
+            signature: "@Remote('readTextFile') async readTextFile(request: HarmonyDevEcoReadTextFileRequest): Promise<HarmonyDevEcoReadTextFileResult>",
+            summary: "Read a UTF-8 text file (2 MiB cap) from an absolute or session-relative host path.",
             jsDoc:
-              "/**\n * Read a UTF-8 text file from an absolute host path for the .ets viewer.\n * @param request - `{ path }` absolute host path.\n * @returns `{ path, content, bytes, truncated }`.\n */",
+              "/**\n * Read a UTF-8 text file for the .ets viewer.\n * @param request - `{ path, sessionId? }`; `path` is absolute or session-relative.\n * @returns `{ path, content, bytes, truncated }`.\n */",
           },
           {
             kind: "method",
@@ -1088,6 +1095,10 @@ export const TYPERT = {
           {
             name: "HarmonyDevEcoPathRequest",
             declaration: "export interface HarmonyDevEcoPathRequest {\n    readonly path: string;\n}",
+          },
+          {
+            name: "HarmonyDevEcoReadTextFileRequest",
+            declaration: "export interface HarmonyDevEcoReadTextFileRequest {\n    readonly path: string;\n    readonly sessionId?: string;\n}",
           },
           {
             name: "HarmonyDevEcoSetPathResult",

@@ -776,15 +776,21 @@ export class HarmonyDevEcoService extends TypertRemoteService {
   static get WRITE_TEXT_FILE_MAX_BYTES() { return 2 * 1024 * 1024; }
 
   /**
-   * Read a UTF-8 text file from an absolute host path for the `.ets` sidebar
-   * viewer. The client parses the `dsh-resource://file/absolute/...` address
-   * and sends the decoded absolute path here.
+   * Read a UTF-8 text file for the `.ets` sidebar viewer. The client parses
+   * the `dsh-resource://file/...` address and sends the decoded path here; a
+   * path that is not absolute resolves against the session's working
+   * directory, exactly like the git/write methods.
    */
   async readTextFile(request) {
     const path = (request && typeof request.path === "string") ? request.path : "";
     if (!path) return err("invalid-request", "path required");
+    const sessionId = request ? request.sessionId : undefined;
+    const resolved = this._resolveViewerPath(path, sessionId);
+    if (resolved.error) {
+      return err("no-session-cwd", "a workspace-relative path needs a session with a known working directory");
+    }
     try {
-      const raw = await readFile(path);
+      const raw = await readFile(resolved.abs);
       const max = HarmonyDevEcoService.READ_TEXT_FILE_MAX_BYTES;
       const truncated = raw.length > max;
       const slice = truncated ? raw.subarray(0, max) : raw;

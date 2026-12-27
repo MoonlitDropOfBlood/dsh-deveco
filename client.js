@@ -11,7 +11,7 @@
  *      `*.ets`, priority `extension` — preferred over the built-in text
  *      editor). Content is paged through the official `remote.workspaceFiles`
  *      namespace, with the plugin's own `readTextFile` Remote as fallback for
- *      absolute paths.
+ *      absolute addresses and workspace-relative paths.
  *   3. A settings page under Settings (`settings.section`, id
  *      `harmony-deveco`, order 40) split into a 工具链 section (DevEco Studio /
  *      Command Line Tools paths, three-platform auto-discovery, studio↔clt
@@ -395,18 +395,38 @@ window.__ModuleLoader__.load({
     // ---- dsh-resource://file address parsing --------------------------------
     // Mirror of the official address scheme: `dsh-resource://file/<scope>/...`
     // with URI-encoded segments. `session` scope carries
-    // `<sessionId>/<workspace-relative path>`; `absolute` carries a host path
-    // (drive segment `C:` → `C:/...`, leading empty segment → UNC `//...`).
+    // `<sessionId>/<path>[?host=<hostId>]` (DSH 0.4 adds the query to select a
+    // non-local execution host); `absolute` carries a host path (drive segment
+    // `C:` → `C:/...`, leading empty segment → UNC `//...`). Query and fragment
+    // suffixes never belong to the path.
+    function parseHostQuery(address, suffixStart) {
+      if (suffixStart === -1 || address[suffixStart] !== "?") return undefined;
+      const hash = address.indexOf("#", suffixStart + 1);
+      const query = address.slice(suffixStart + 1, hash === -1 ? undefined : hash);
+      const parts = query.split("&");
+      for (let i = 0; i < parts.length; i++) {
+        if (!parts[i].startsWith("host=")) continue;
+        let decoded;
+        try { decoded = decodeURIComponent(parts[i].slice(5)); } catch (e) { return undefined; }
+        return decoded.length > 0 ? decoded : undefined;
+      }
+      return undefined;
+    }
+
     function parseFileAddress(address) {
       if (typeof address !== "string") return undefined;
       const prefix = "dsh-resource://file/";
       if (!address.startsWith(prefix)) return undefined;
-      const raw = address.slice(prefix.length).split("/");
+      const end = address.search(/[?#]/);
+      const raw = address.slice(prefix.length, end === -1 ? undefined : end).split("/");
       const scope = raw.shift();
       const segs = raw.map((seg) => { try { return decodeURIComponent(seg); } catch (e) { return seg; } });
       if (scope === "session") {
         const sessionId = segs.shift() || "";
-        return { scope: "session", sessionId: sessionId, path: segs.join("/") };
+        const hostId = parseHostQuery(address, end);
+        return hostId === undefined
+          ? { scope: "session", sessionId: sessionId, path: segs.join("/") }
+          : { scope: "session", sessionId: sessionId, path: segs.join("/"), hostId: hostId };
       }
       if (scope === "absolute") {
         let path;
@@ -422,6 +442,13 @@ window.__ModuleLoader__.load({
       return undefined;
     }
 
+    // The wire rule DSH 0.4 enforces on a workspace-file path: POSIX root,
+    // Windows drive or UNC — nothing else.
+    function isAbsolutePath(path) {
+      return typeof path === "string"
+        && (path.startsWith("/") || path.startsWith("\\\\") || /^[A-Za-z]:[/\\]/.test(path));
+    }
+
     function fileTitleOf(address) {
       const p = parseFileAddress(address);
       const path = p ? p.path : "";
@@ -430,8 +457,8 @@ window.__ModuleLoader__.load({
     }
 
     // Page the official `workspaceFiles` Remote until EOF (pages are
-    // line-aligned; `read(sessionId, path, {offset, limit})` returns
-    // `{ text, lines, offset, eof, bytes?, ... }`). Total cap guards the viewer.
+    // line-aligned; `read` returns `{ text, lines, offset, eof, bytes?, ... }`).
+    // Total cap guards the viewer.
     //
     // 实测三个坑（2026-10）：① 官方命名空间由 dsh-api-remotes **异步** `$mount`，
     // 在 apply() 一次性 `ctx.get` 会竞态缓存 null——必须读取时懒解析 + 用
@@ -468,7 +495,11 @@ window.__ModuleLoader__.load({
           }
           const viaProp = inspect("carrier", carrier && carrier.workspaceFiles);
           if (viaProp) return viaProp;
-          const viaGet = inspect("get", typeof clientCtx.get === "function" ? clientCtx.get("remote.workspaceFiles") : null);
+          // DSH 0.4 registers namespace services as `remote:<ns>`, 0.3 as
+          // `remote.<ns>` (and does not normalize): try the colon key first.
+          const viaGet = inspect("get", typeof clientCtx.get === "function"
+            ? (clientCtx.get("remote:workspaceFiles") || clientCtx.get("remote.workspaceFiles"))
+            : null);
           if (viaGet) return viaGet;
         } else {
           wsProbe.notes.push("ctx:∅");
@@ -491,7 +522,41 @@ window.__ModuleLoader__.load({
     }
 
     const VIEWER_MAX_LINES = 20000;
-    async function readWorkspaceFileText(sessionId, path) {
+    // Which wire shape the official `workspaceFiles.read` takes on this Host:
+    // DSH 0.4 takes a `WorkspaceLocation` object as the second argument, 0.3 a
+    // bare path string. Both refuse the other shape at the wire boundary with
+    // `gateway/input-invalid`, so the first call probes the 0.4 shape and the
+    // answer is remembered for the rest of the page's life.
+    let readShape; // undefined | "location" | "path"
+
+    function isWireShapeMismatch(error) {
+      return !!error && error.code === "gateway/input-invalid";
+    }
+
+    async function readWorkspaceFilePage(workspaceFiles, sessionId, path, hostId, range) {
+      const call = (shape) => shape === "location"
+        ? workspaceFiles.read(sessionId, hostId === undefined ? { path: path } : { path: path, hostId: hostId }, range)
+        : workspaceFiles.read(sessionId, path, range);
+      const attempt = async (shape) => {
+        try {
+          const r = normalizePage(await call(shape));
+          if (r.ok) readShape = shape;
+          return r;
+        } catch (error) {
+          if (!isWireShapeMismatch(error)) throw error;
+          return { ok: false, error: { code: error.code, message: error.message } };
+        }
+      };
+      const first = readShape === "path" ? "path" : "location";
+      const outcome = await attempt(first);
+      // An undetermined shape the Host refused at the boundary is a 0.3 Host:
+      // retry once with the bare path. Once a shape has worked, a later
+      // `gateway/input-invalid` is a real rejection and is returned as is.
+      if (outcome.ok || readShape !== undefined || !isWireShapeMismatch(outcome.error)) return outcome;
+      return attempt("path");
+    }
+
+    async function readWorkspaceFileText(sessionId, path, hostId) {
       const workspaceFiles = workspaceFilesRemote();
       if (!workspaceFiles) {
         throw new Error("workspaceFiles-remote-unavailable [" + wsProbe.notes.slice(-6).join(" ") + (wsProbe.keys ? " keys=" + wsProbe.keys : "") + "]");
@@ -501,8 +566,12 @@ window.__ModuleLoader__.load({
       let text = "";
       let size = 0;
       for (;;) {
-        const r = normalizePage(await workspaceFiles.read(sessionId, path, { offset: offset, limit: PAGE }));
-        if (!r.ok) throw new Error((r.error && (r.error.message || r.error.code)) || "read-failed");
+        const r = await readWorkspaceFilePage(workspaceFiles, sessionId, path, hostId, { offset: offset, limit: PAGE });
+        if (!r.ok) {
+          const error = new Error((r.error && (r.error.message || r.error.code)) || "read-failed");
+          if (r.error && r.error.code) error.code = r.error.code;
+          throw error;
+        }
         const v = r.value || {};
         const pageText = typeof v.text === "string" ? v.text : "";
         const lines = typeof v.lines === "number" ? v.lines : 0;
@@ -1236,7 +1305,7 @@ window.__ModuleLoader__.load({
       const hoverTimer = React.useRef(null);
       const pendingLine = React.useRef(0);
       const sessionId = (parsed && parsed.scope === "session" ? parsed.sessionId : "") || props.sessionId || "";
-      const pathKey = parsed ? parsed.scope + ":" + parsed.path : "";
+      const pathKey = parsed ? parsed.scope + ":" + (parsed.hostId ? parsed.hostId + ":" : "") + parsed.path : "";
       // dirty = draft ≠ baseline
       const dirty = draft !== baseline;
 
@@ -1248,7 +1317,7 @@ window.__ModuleLoader__.load({
             if (alive) setState({ loading: false, content: "", bytes: 0, error: "无法解析文件地址：" + (address || "(空)"), loaded: false, loadedPath: "", truncated: false });
             return;
           }
-          const readOnce = () => readWorkspaceFileText(sessionId, parsed.path);
+          const readOnce = () => readWorkspaceFileText(sessionId, parsed.path, parsed.hostId);
           try {
             let out;
             for (let attempt = 0; ; attempt++) {
@@ -1268,10 +1337,13 @@ window.__ModuleLoader__.load({
               setBaseline(out.content);
             }
           } catch (e) {
-            // Absolute-scope fallback: the Host's own readTextFile Remote.
-            if (parsed.scope === "absolute" && remote) {
+            // Fallback to the Host's own readTextFile Remote: absolute-scope
+            // addresses (no Session authorizes the official read) and
+            // workspace-relative session paths, which DSH 0.4's official
+            // `workspaceFiles.read` refuses (it takes absolute paths only).
+            if ((parsed.scope === "absolute" || !isAbsolutePath(parsed.path)) && remote) {
               try {
-                const r = unwrap(await remote.readTextFile({ path: parsed.path }));
+                const r = unwrap(await remote.readTextFile({ path: parsed.path, sessionId: sessionId || undefined }));
                 if (r.ok && r.value) {
                   if (alive) {
                     setState({ loading: false, content: r.value.content || "", bytes: r.value.bytes || 0, error: "", loaded: true, loadedPath: pathKey, truncated: !!r.value.truncated });
@@ -3247,7 +3319,9 @@ window.__ModuleLoader__.load({
       // Bind the services into the FACTORY-scope variables declared above (the
       // components are defined at factory scope for stable React identity, so
       // a closure declared inside apply() would never be visible to them).
-      remote = ctx.get("remote.harmonyDevEco");
+      // DSH 0.4 registers namespace services as `remote:<ns>`, 0.3 as
+      // `remote.<ns>` (and does not normalize): try the colon key first.
+      remote = ctx.get("remote:harmonyDevEco") || ctx.get("remote.harmonyDevEco");
       // The official workspace-files Remote (mounted asynchronously by
       // dsh-api-remotes) pages UTF-8 content for the .ets viewer. Capture the
       // ctx and resolve the namespace LAZILY at read time (workspaceFilesRemote)
@@ -3258,7 +3332,9 @@ window.__ModuleLoader__.load({
         if (typeof ctx.inject === "function") {
           ctx.inject(["remote.workspaceFiles"], (injected) => {
             try {
-              const ns = injected.get ? injected.get("remote.workspaceFiles") : null;
+              const ns = injected.get
+                ? (injected.get("remote:workspaceFiles") || injected.get("remote.workspaceFiles"))
+                : null;
               if (ns) parkedWorkspaceFiles = ns;
             } catch (e) { /* 读取时再兜底 */ }
           });

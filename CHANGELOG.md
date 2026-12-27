@@ -2,6 +2,20 @@
 
 本项目的重要变更记录在此文件中。发布工作流按 `v*` 标签提取对应版本段落作为 GitHub Release 正文；版本标题格式为 `## [X.Y.Z] - YYYY-MM-DD`。
 
+## [0.12.2] - 2026-12-27
+
+### Changed
+
+- **适配 DSH 0.4**：`engines.dsh` 与两个 `@deepseek-ai/dsh-*` peer 的版本门改为单一区间 `>=0.2.0-rc.1 <0.5`（下限仍是真正支持的最低版本，上限放宽到下一个 minor，放行 0.4.0-alpha / rc / 正式版，仍拒 0.5.x）。
+- **`workspaceFiles.read` 双形态**：DSH 0.4 传 `location` 对象且 `path` 必须绝对，0.3 传裸路径串；客户端先发 `location` 对象，拿到 `gateway/input-invalid` 就改发裸路径串并记住可用形态。
+- **文件地址解析支持 `?host=` 参数**：`parseFileAddress()` 在第一个 `?`/`#` 处截断并读取 `host=` 查询参数，`?host=` 不再粘进路径，`fileTitleOf` / `canOpen` 随之正确。
+- **工作区相对路径回退插件 `readTextFile`**：0.4 官方 read 拒绝相对路径时，客户端与绝对地址一样回退插件自有 `readTextFile` Remote（请求带 `sessionId`，Host 侧按会话 cwd 解析相对路径）。
+- **remote 键冒号优先、点号回退**：DSH 0.4 的 remote 键名是 `remote:<ns>`，0.3 保持点号；客户端一律 `ctx.get('remote:<ns>') || ctx.get('remote.<ns>')`。
+
+### Validation
+
+- `npm test` 214 项通过。
+
 ## [0.12.1] - 2026-12-24
 
 ### Changed
